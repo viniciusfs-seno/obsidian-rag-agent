@@ -1,0 +1,57 @@
+vault_path: "/mnt/c/Users/SEU_USUARIO/Documents/Obsidian Vault/Jujutsu RPG - Cenário"
+
+db_path: "data/chroma"
+collection_name: "obsidian_vault"
+
+chat_model: "qwen3:8b"
+embedding_model: "embeddinggemma"
+
+chunk_size: 1800
+chunk_overlap: 250
+top_k: 8
+max_distance: 1.20
+min_relevant_chunks: 2
+
+default_profile: "lore"
+
+global_ignored_dirs:
+  - ".obsidian"
+  - ".git"
+  - ".trash"
+  - "node_modules"
+  - ".venv"
+  - "__pycache__"
+
+profiles:
+  lore:
+    include_dirs:
+      - "01 - Campanha"
+      - "02 - Mundo e História"
+      - "03 - Organizações e Facções"
+      - "04 - Personagens e NPCs"
+      - "05 - Itens Maldições e Técnicas"
+    exclude_dirs:
+      - "00 - Modelos"
+      - "98 - Links Pendentes"
+      - "99 - Relatórios do Vault"
+    exclude_tags:
+      - "ignorar-rag"
+      - "link-pendente"
+      - "suporte-vault"
+  all:
+    include_dirs: []
+    exclude_dirs:
+      - "00 - Modelos"
+      - "98 - Links Pendentes"
+      - "99 - Relatórios do Vault"
+    exclude_tags:
+      - "ignorar-rag"
+      - "link-pendente"
+      - "suporte-vault"
+  support:
+    include_dirs:
+      - "98 - Links Pendentes"
+      - "99 - Relatórios do Vault"
+    exclude_dirs:
+      - "00 - Modelos"
+    exclude_tags: []

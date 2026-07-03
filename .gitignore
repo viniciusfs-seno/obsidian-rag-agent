@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Testes / qualidade
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Config local / segredos
+.env
+.env.*
+config.yaml
+
+# Chroma / dados locais
+data/chroma/
+data/*.sqlite
+data/*.sqlite3
+data/*.db
+
+# Relatórios gerados localmente
+reports/
+
+# Logs e temporários
+*.log
+*.tmp
+.tmp/
+temp/
+*.bak
+*.canvas.bak
+*.swp
+*.swo
+
+# Arquivos compactados / exports
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+
+# VS Code
+.vscode/
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Vault local
+vault/
+vaults/
+backups/
