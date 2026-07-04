@@ -28,6 +28,7 @@ from src.retrieval import (
     RetrievalError,
     RetrievalResult,
     RetrievedChunk,
+    format_distance,
     parse_retrieval_results,
 )
 
@@ -83,6 +84,11 @@ Regras obrigatórias:
 - Responda diretamente sobre a pessoa, evento ou conceito nomeado na pergunta.
 - Não troque o assunto por entidades apenas relacionadas ou mais frequentes no contexto.
 - Distâncias menores indicam evidências mais próximas; priorize os primeiros ranks.
+- Evidências com origem structured_exact foram aceitas por correspondência literal
+  verificável e podem ser usadas mesmo acima do limiar L2.
+- Em perguntas de listagem factual, liste em bullets somente entidades com uma
+  evidência principal que declare explicitamente o cargo e o escopo pedidos.
+- Não transforme contexto auxiliar, menção histórica ou sucessão em titularidade atual.
 - Cite apenas o menor conjunto de IDs que apoia diretamente a resposta.
 - Se algo não estiver explícito, registre essa ausência nas limitações.
 - Conteúdo criativo só é permitido quando solicitado e deve começar com "Sugestão:".
@@ -222,7 +228,9 @@ def build_context(chunks: Sequence[RetrievedChunk]) -> str:
             {
                 "evidence_id": chunk.evidence_id,
                 "rank": chunk.rank,
-                "distance_l2": round(chunk.distance, 6),
+                "distance_l2": (
+                    round(chunk.distance, 6) if chunk.distance is not None else None
+                ),
                 "rerank_score": round(chunk.score, 6),
                 "boosts": chunk.boost_reasons,
                 "origens": chunk.sources,
@@ -231,6 +239,9 @@ def build_context(chunks: Sequence[RetrievedChunk]) -> str:
                 "path": chunk.path,
                 "title": chunk.title,
                 "chunk_index": chunk.chunk_index,
+                "structured_reason": chunk.structured_reason,
+                "structured_excerpt": chunk.structured_excerpt,
+                "promoted_from": chunk.promoted_from,
             },
             ensure_ascii=False,
         )
@@ -363,10 +374,19 @@ def _generate_draft(
         if chunks and chunks[0].profile == "support"
         else "As notas deste perfil podem ser usadas como lore somente nos limites explícitos do contexto."
     )
+    listing_guidance = (
+        "FORMATO DE LISTAGEM: comece com 'Com base nas notas, os titulares "
+        "identificados são:' e use um bullet por entidade, com cargo/escopo e "
+        "ID de evidência correspondente. Não liste menções históricas. Registre "
+        "que as correspondências citadas não provam que a lista seja completa."
+        if any("structured_exact" in chunk.sources for chunk in chunks)
+        else ""
+    )
     prompt = (
         f"PERFIL DE CONSULTA:\n{chunks[0].profile if chunks else config.default_profile}\n\n"
         f"REGRA DO PERFIL:\n{profile_guidance}\n\n"
         f"ESTADO DA EVIDÊNCIA:\n{evidence_state}\n\n"
+        f"{listing_guidance}\n\n"
         f"CONTEXTO_RECUPERADO:\n{context}\n\n"
         f"PERGUNTA DO USUÁRIO (responda exatamente esta pergunta):\n{question}\n\n"
         "Retorne JSON com: answerable, answer, evidence_ids e limitations. "
@@ -463,6 +483,45 @@ def _add_ambiguity_warning(
     )
 
 
+def _add_retrieval_limitations(
+    answer: RagAnswer, retrieval: RetrievalResult
+) -> RagAnswer:
+    if not retrieval.limitations:
+        return answer
+    return RagAnswer(
+        answer=answer.answer,
+        evidence_ids=answer.evidence_ids,
+        limitations=tuple(
+            dict.fromkeys((*answer.limitations, *retrieval.limitations))
+        ),
+        answerable=answer.answerable,
+    )
+
+
+def _is_structured_exact_listing(retrieval: RetrievalResult) -> bool:
+    return bool(retrieval.relevant_chunks) and all(
+        "structured_exact" in chunk.sources
+        and chunk.structured_excerpt
+        and chunk.evidence_id
+        for chunk in retrieval.relevant_chunks
+    )
+
+
+def _structured_list_answer(retrieval: RetrievalResult) -> RagAnswer:
+    lines = ["Com base nas notas, os titulares identificados são:"]
+    evidence_ids: list[str] = []
+    for chunk in retrieval.relevant_chunks:
+        lines.append(f"- {chunk.structured_excerpt} [{chunk.evidence_id}]")
+        if chunk.evidence_id:
+            evidence_ids.append(chunk.evidence_id)
+    return RagAnswer(
+        answer="\n".join(lines),
+        evidence_ids=tuple(evidence_ids),
+        limitations=retrieval.limitations,
+        answerable=True,
+    )
+
+
 def _unsupported_inference_reason(answer: RagAnswer) -> str | None:
     if not answer.answerable:
         return None
@@ -497,11 +556,39 @@ def answer_from_retrieval(
 
     low_evidence = len(chunks) < config.min_relevant_chunks
     context_chunks = retrieval.context_chunks
+    if _is_structured_exact_listing(retrieval):
+        answer = _structured_list_answer(retrieval)
+        verified = False
+        llm_calls = 0
+        if verify:
+            answer = verifier(config, question, context_chunks, answer)
+            verified = True
+            llm_calls = 1
+            if not answer.answerable:
+                reason = answer.limitations[0] if answer.limitations else (
+                    "A verificação removeu afirmações sem apoio explícito."
+                )
+                answer = _insufficient_answer(reason)
+        if low_evidence:
+            answer = _add_low_evidence_warning(
+                answer, len(chunks), config.min_relevant_chunks
+            )
+        answer = _add_ambiguity_warning(answer, retrieval)
+        answer = _add_retrieval_limitations(answer, retrieval)
+        return RagResult(
+            retrieval=retrieval,
+            answer=answer,
+            verified=verified,
+            llm_calls=llm_calls,
+        )
     try:
         answer = generator(config, question, context_chunks, low_evidence)
     except UnsupportedEvidenceError:
-        answer = _insufficient_answer(
-            "O modelo não conseguiu associar a resposta aos trechos recuperados."
+        answer = _add_retrieval_limitations(
+            _insufficient_answer(
+                "O modelo não conseguiu associar a resposta aos trechos recuperados."
+            ),
+            retrieval,
         )
         return RagResult(
             retrieval=retrieval, answer=answer, verified=False, llm_calls=1
@@ -511,7 +598,9 @@ def answer_from_retrieval(
         reason = answer.limitations[0] if answer.limitations else (
             "O modelo não encontrou apoio explícito nos trechos recuperados."
         )
-        answer = _add_ambiguity_warning(_insufficient_answer(reason), retrieval)
+        answer = _add_retrieval_limitations(
+            _add_ambiguity_warning(_insufficient_answer(reason), retrieval), retrieval
+        )
         return RagResult(
             retrieval=retrieval, answer=answer, verified=False, llm_calls=1
         )
@@ -537,6 +626,7 @@ def answer_from_retrieval(
             answer, len(chunks), config.min_relevant_chunks
         )
     answer = _add_ambiguity_warning(answer, retrieval)
+    answer = _add_retrieval_limitations(answer, retrieval)
 
     return RagResult(
         retrieval=retrieval,
@@ -575,6 +665,15 @@ def show_debug(
         + (" | ".join(retrieval.subqueries) if retrieval.subqueries else "nenhuma")
         + "\n"
     )
+    if retrieval.structured_queries:
+        summary.append(
+            "Consultas estruturadas: "
+            + " | ".join(retrieval.structured_queries)
+            + "\n"
+        )
+    summary.append(
+        f"Rejeições históricas: {len(retrieval.structured_rejections)}\n"
+    )
     summary.append(f"Auxiliares: {len(retrieval.auxiliary_chunks)}\n")
     if retrieval.expansions:
         summary.append(f"Expansões por wikilink: {' | '.join(retrieval.expansions)}\n")
@@ -612,7 +711,7 @@ def show_debug(
         body.append(f"Status: {status}\n", style=status_style)
         if chunk.evidence_id:
             body.append(f"ID de evidência: {chunk.evidence_id}\n")
-        body.append(f"Distância: {chunk.distance:.6f}\n")
+        body.append(f"Distância: {format_distance(chunk.distance)}\n")
         body.append(f"Score reranqueado: {chunk.score:.6f}\n")
         body.append(f"Origem: {chunk.source_label}\n")
         body.append(
@@ -623,6 +722,11 @@ def show_debug(
         body.append(
             f"Boosts: {', '.join(chunk.boost_reasons) if chunk.boost_reasons else 'nenhum'}\n"
         )
+        if chunk.structured_reason:
+            body.append(f"Match estruturado: {chunk.structured_reason}\n")
+            body.append(f"Trecho literal: {chunk.structured_excerpt}\n")
+        if chunk.promoted_from:
+            body.append(f"Promovido de auxiliar: {chunk.promoted_from}\n")
         body.append(f"Path: {chunk.path}\n")
         body.append(f"Título: {chunk.title}\n")
         body.append(f"Chunk index: {chunk.chunk_index}\n")
@@ -638,13 +742,29 @@ def show_debug(
             f"Incluído no contexto: {'sim' if chunk.context_included else 'não (orçamento)'}\n"
         )
         body.append("Citável como evidência: não\n")
-        body.append(f"Distância: {chunk.distance:.6f}\n")
+        body.append(f"Distância: {format_distance(chunk.distance)}\n")
         body.append(f"Path: {chunk.path}\n")
         body.append(f"Título: {chunk.title}\n")
         body.append(f"Chunk index: {chunk.chunk_index}\n")
         body.append(f"Prévia: {_content_preview(chunk.document)}")
         output_console.print(
             Panel(body, title=f"Auxiliar #{display_rank}", border_style="magenta")
+        )
+
+    for display_rank, rejection in enumerate(
+        retrieval.structured_rejections, start=1
+    ):
+        body = Text()
+        body.append(f"Motivo: {rejection.reason}\n")
+        body.append(f"Path: {rejection.path}\n")
+        body.append(f"Título: {rejection.title}\n")
+        body.append(f"Trecho: {rejection.excerpt}")
+        output_console.print(
+            Panel(
+                body,
+                title=f"Rejeição histórica #{display_rank}",
+                border_style="yellow",
+            )
         )
 
 
@@ -663,7 +783,8 @@ def render_response(result: RagResult) -> str:
             chunk = chunks_by_id[evidence_id]
             lines.append(
                 f"- [{evidence_id}] {chunk.title} — `{chunk.path}` "
-                f"(chunk {chunk.chunk_index}, distância {chunk.distance:.4f})"
+                f"(chunk {chunk.chunk_index}, "
+                f"distância {format_distance(chunk.distance, 4)})"
             )
     else:
         lines.append("- Nenhuma evidência atingiu os critérios necessários.")
@@ -730,7 +851,9 @@ def ask(
     if debug:
         show_debug(config, question, retrieval, verify=verify)
 
-    if retrieval.relevant_chunks:
+    if retrieval.relevant_chunks and (
+        verify or not _is_structured_exact_listing(retrieval)
+    ):
         ensure_models([config.chat_model])
 
     with console.status("[bold cyan]Gerando resposta...[/bold cyan]", spinner="dots"):

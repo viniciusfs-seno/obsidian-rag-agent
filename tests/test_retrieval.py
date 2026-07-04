@@ -46,6 +46,8 @@ def metadata(
     *,
     aliases=(),
     wikilinks=(),
+    tags=(),
+    status="",
 ):
     return {
         "path": path,
@@ -54,7 +56,14 @@ def metadata(
         "chunk_count": count,
         "aliases": json.dumps(aliases),
         "wikilinks": json.dumps(wikilinks),
-        "tags": "[]",
+        "tags": json.dumps(tags),
+        "status": status,
+        "type": "personagem-ou-npc",
+        "faccoes": "[]",
+        "locais": "[]",
+        "relacionados": "[]",
+        "personagens": "[]",
+        "eventos": "[]",
     }
 
 
@@ -99,6 +108,178 @@ def distractors():
 
 
 class RetrievalTests(unittest.TestCase):
+    @staticmethod
+    def structured_rows():
+        scope = "Fortaleza Âmbar"
+        return [
+            (
+                "industrial",
+                "# Resumo\n\n**Orion Vale** é o Barão do [[Distrito Industrial]] da [[Fortaleza Âmbar]].",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Orion Vale.md",
+                    "Orion Vale",
+                    aliases=("Barão Industrial",),
+                    wikilinks=(scope, "Distrito Industrial"),
+                    tags=("barão", "fortaleza_âmbar"),
+                    status="ativo",
+                ),
+                [1.5, 0.0],
+            ),
+            (
+                "commercial",
+                "# Resumo\n\n**Dario Sol** é o atual Barão do [[Distrito Comercial]] da [[Fortaleza Âmbar]].",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Dario Sol.md",
+                    "Dario Sol",
+                    wikilinks=(scope, "Distrito Comercial"),
+                    tags=("barão",),
+                    status="ativo",
+                ),
+                [1.6, 0.0],
+            ),
+            (
+                "entertainment",
+                "# Resumo\n\n**Mara Luz** é a atual Baronesa do [[Distrito Cultural]] da [[Fortaleza Âmbar]].",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Mara Luz.md",
+                    "Mara Luz",
+                    wikilinks=(scope, "Distrito Cultural"),
+                    tags=("baronesa",),
+                    status="ativa",
+                ),
+                [1.7, 0.0],
+            ),
+            (
+                "historic",
+                "# Resumo\n\n**Lina Antiga** foi a Baronesa do [[Distrito Cultural]] da [[Fortaleza Âmbar]] em 2020.",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Lina Antiga.md",
+                    "Lina Antiga",
+                    aliases=("Antiga Baronesa",),
+                    wikilinks=(scope, "Distrito Cultural"),
+                    tags=("baronesa",),
+                    status="morta",
+                ),
+                [1.8, 0.0],
+            ),
+        ]
+
+    def test_structured_exact_finds_current_roles_above_threshold(self) -> None:
+        engine = RetrievalEngine(
+            make_config(top_k=4), FakeCollection(self.structured_rows()), "l2", "lore"
+        )
+
+        result = engine.retrieve(
+            "Quem são os barões da Fortaleza Âmbar atualmente?", embedder
+        )
+
+        self.assertEqual(
+            {chunk.title for chunk in result.relevant_chunks},
+            {"Orion Vale", "Dario Sol", "Mara Luz"},
+        )
+        self.assertTrue(
+            all(chunk.source_label == "structured_exact" for chunk in result.relevant_chunks)
+        )
+        self.assertTrue(all(not chunk.threshold_passed for chunk in result.relevant_chunks))
+        self.assertEqual(
+            [(item.title, item.reason) for item in result.structured_rejections],
+            [("Lina Antiga", "status histórico: morta")],
+        )
+
+    def test_listing_decomposition_has_role_scope_and_separate_exact_queries(self) -> None:
+        engine = RetrievalEngine(
+            make_config(top_k=4), FakeCollection(self.structured_rows()), "l2", "lore"
+        )
+
+        semantic = engine.decompose_question(
+            "Quem são os barões da Fortaleza Âmbar atualmente?"
+        )
+        intent = engine.listing_intent(
+            "Quem são os barões da Fortaleza Âmbar atualmente?"
+        )
+
+        self.assertIn("barão Fortaleza Âmbar", semantic)
+        self.assertIn("baronesa Fortaleza Âmbar", semantic)
+        self.assertLessEqual(len(semantic), engine.config.max_subqueries)
+        self.assertTrue(any("Distrito Industrial" in item for item in intent.structured_queries))
+
+    def test_parent_with_literal_role_is_promoted_to_citable(self) -> None:
+        rows = [
+            (
+                "n0",
+                "**Orion Vale** é o Barão do [[Distrito Industrial]] da [[Fortaleza Âmbar]].",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Orion Vale.md",
+                    "Orion Vale",
+                    0,
+                    2,
+                    wikilinks=("Fortaleza Âmbar", "Distrito Industrial"),
+                    status="ativo",
+                ),
+                [1.5, 0.0],
+            ),
+            (
+                "n1",
+                "# Estado atual\n\nOrion segue ativo na política local.",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Orion Vale.md",
+                    "Orion Vale",
+                    1,
+                    2,
+                    wikilinks=("Fortaleza Âmbar",),
+                    status="ativo",
+                ),
+                [0.1, 0.0],
+            ),
+        ]
+        engine = RetrievalEngine(
+            make_config(parent_window=1), FakeCollection(rows), "l2", "lore"
+        )
+
+        result = engine.retrieve(
+            "Quem são os barões da Fortaleza Âmbar atualmente?", embedder
+        )
+
+        promoted = result.relevant_chunks[0]
+        self.assertEqual(promoted.chunk_id, "n0")
+        self.assertEqual(promoted.promoted_from, "parent")
+        self.assertIsNotNone(promoted.evidence_id)
+
+    def test_structured_exact_requires_literal_entity_role_link(self) -> None:
+        rows = [
+            (
+                "target",
+                "Aurora conhece o Barão do Distrito Industrial.",
+                metadata(
+                    "Facções/Fortaleza Âmbar/Aurora.md",
+                    "Aurora",
+                    wikilinks=("Fortaleza Âmbar",),
+                    tags=("barão",),
+                    status="ativa",
+                ),
+                [1.5, 0.0],
+            )
+        ]
+        engine = RetrievalEngine(make_config(), FakeCollection(rows), "l2", "lore")
+
+        result = engine.retrieve(
+            "Quem são os barões da Fortaleza Âmbar atualmente?", embedder
+        )
+
+        self.assertEqual(result.relevant_chunks, ())
+
+    def test_structured_results_respect_top_k_and_add_limitation(self) -> None:
+        engine = RetrievalEngine(
+            make_config(top_k=2), FakeCollection(self.structured_rows()), "l2", "lore"
+        )
+
+        result = engine.retrieve(
+            "Quem são os barões da Fortaleza Âmbar atualmente?", embedder
+        )
+
+        self.assertEqual(len(result.relevant_chunks), 2)
+        self.assertTrue(any("truncada" in item for item in result.limitations))
+
     def test_text_search_recovers_title_outside_vector_pool(self) -> None:
         rows = distractors() + [
             (

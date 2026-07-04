@@ -13,6 +13,7 @@ from src.config import AppConfig, ConfigError, DEFAULT_CONFIG_PATH, PROJECT_ROOT
 from src.evaluation import EvaluationSummary
 from src.ollama_runtime import OllamaError
 from src.rag_service import RagQueryOptions, RagService
+from src.retrieval import format_distance
 
 
 LOCAL_UI_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -77,7 +78,7 @@ def source_rows(result: RagResult, config: AppConfig) -> list[list[Any]]:
                 chunk.title,
                 chunk.path,
                 chunk.chunk_index,
-                round(chunk.distance, 6),
+                format_distance(chunk.distance),
                 chunk.source_label,
                 role,
                 citation,
@@ -102,6 +103,8 @@ def render_debug(result: RagResult, config: AppConfig) -> str:
         f"- Evidências aceitas: {len(retrieval.relevant_chunks)}",
         f"- Auxiliares: {len(retrieval.auxiliary_chunks)}",
         f"- Limiar L2: {config.max_distance:.4f}",
+        f"- Consultas estruturadas: {' · '.join(retrieval.structured_queries) or 'nenhuma'}",
+        f"- Rejeições históricas: {len(retrieval.structured_rejections)}",
         f"- Expansões por wikilink: {' · '.join(retrieval.expansions) or 'nenhuma'}",
     ]
     if retrieval.ambiguities:
@@ -131,10 +134,16 @@ def render_debug(result: RagResult, config: AppConfig) -> str:
             else ("limiar OK, não selecionado" if chunk.threshold_passed else "rejeitado")
         )
         lines.append(
-            f"| {index} | {state} | {chunk.distance:.6f} | {chunk.score:.6f} | "
+            f"| {index} | {state} | {format_distance(chunk.distance)} | {chunk.score:.6f} | "
             f"{chunk.source_label} | {', '.join(chunk.boost_reasons) or '—'} | "
             f"`{chunk.path}` #{chunk.chunk_index} | {_compact_preview(chunk.document)} |"
         )
+        if chunk.structured_reason:
+            promotion = f"; promovido de {chunk.promoted_from}" if chunk.promoted_from else ""
+            lines.append(
+                f"  - **structured_exact:** `{chunk.structured_reason}`{promotion} — "
+                f"{_compact_preview(chunk.structured_excerpt or '')}"
+            )
 
     lines.extend(
         [
@@ -151,9 +160,16 @@ def render_debug(result: RagResult, config: AppConfig) -> str:
         lines.append(
             f"| {chunk.auxiliary_kind or 'auxiliar'} | "
             f"{'sim' if chunk.context_included else 'não (orçamento)'} | "
-            f"{chunk.distance:.6f} | {chunk.source_label} | "
+            f"{format_distance(chunk.distance)} | {chunk.source_label} | "
             f"`{chunk.path}` #{chunk.chunk_index} | {_compact_preview(chunk.document)} |"
         )
+    if retrieval.structured_rejections:
+        lines.extend(["", "#### Rejeições históricas", ""])
+        for rejection in retrieval.structured_rejections:
+            lines.append(
+                f"- **{rejection.title}** — `{rejection.reason}` — "
+                f"`{rejection.path}` — {_compact_preview(rejection.excerpt)}"
+            )
     return "\n".join(lines)
 
 
@@ -443,7 +459,7 @@ def build_app(
             final_response = gr.Markdown(label="Resposta final")
             sources = gr.Dataframe(
                 headers=SOURCE_HEADERS,
-                datatype=["str", "str", "str", "number", "str", "str", "str", "markdown"],
+                datatype=["str", "str", "str", "str", "str", "str", "str", "markdown"],
                 value=[],
                 interactive=False,
                 wrap=True,

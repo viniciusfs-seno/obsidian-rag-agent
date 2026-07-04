@@ -1,4 +1,5 @@
 from io import StringIO
+from dataclasses import replace
 from pathlib import Path
 import unittest
 from unittest.mock import Mock
@@ -19,6 +20,7 @@ from chat_vault import (
     show_debug,
 )
 from src.config import AppConfig, IndexProfile
+from src.retrieval import StructuredRejection
 
 
 def make_config() -> AppConfig:
@@ -98,7 +100,7 @@ class StrictRagTests(unittest.TestCase):
 
         result = answer_from_retrieval(
             config,
-            "pergunta sem base",
+            "Qual é a capital da França?",
             retrieval,
             verify=True,
             generator=generator,
@@ -134,6 +136,57 @@ class StrictRagTests(unittest.TestCase):
         self.assertIn("## Limitações / pontos não encontrados", rendered)
         self.assertIn("## Notas consultadas", rendered)
         self.assertIn("[E1]", rendered)
+
+    def test_retrieval_limitations_are_always_rendered(self) -> None:
+        config = make_config()
+        retrieval = replace(
+            parse_retrieval_results(make_results([0.7, 0.9]), 1.2),
+            limitations=("A lista estruturada foi truncada.",),
+        )
+
+        result = answer_from_retrieval(
+            config,
+            "Liste os líderes atuais.",
+            retrieval,
+            generator=lambda *_args: RagAnswer("Lista apoiada.", ("E1",), ()),
+        )
+
+        self.assertIn("A lista estruturada foi truncada.", result.answer.limitations)
+
+    def test_structured_exact_listing_is_rendered_without_llm(self) -> None:
+        config = make_config()
+        base = parse_retrieval_results(make_results([1.3, 1.4]), 1.2)
+        exact_chunks = tuple(
+            replace(
+                chunk,
+                relevant=True,
+                evidence_id=f"E{index}",
+                sources=("structured_exact",),
+                structured_reason="exact_role_match",
+                structured_excerpt=f"Titular {index} é o Líder do Distrito {index}.",
+            )
+            for index, chunk in enumerate(base.candidates, start=1)
+        )
+        retrieval = replace(
+            base,
+            relevant_chunks=exact_chunks,
+            candidates=exact_chunks,
+            limitations=("A lista pode não ser completa.",),
+        )
+        generator = Mock(side_effect=AssertionError("não deveria ser chamado"))
+
+        result = answer_from_retrieval(
+            config,
+            "Quem são os líderes atuais?",
+            retrieval,
+            generator=generator,
+        )
+
+        generator.assert_not_called()
+        self.assertEqual(result.llm_calls, 0)
+        self.assertIn("Titular 1", result.answer.answer)
+        self.assertIn("Distrito 2", result.answer.answer)
+        self.assertEqual(result.answer.evidence_ids, ("E1", "E2"))
 
     def test_low_context_adds_caution_warning(self) -> None:
         config = make_config()
@@ -261,6 +314,27 @@ class StrictRagTests(unittest.TestCase):
     def test_debug_lists_accepted_and_rejected_candidates(self) -> None:
         config = make_config()
         retrieval = parse_retrieval_results(make_results([0.7, 1.3]), 1.2)
+        exact = replace(
+            retrieval.candidates[0],
+            sources=("structured_exact",),
+            structured_reason="exact_role_match",
+            structured_excerpt="Orion é o Barão Industrial.",
+            promoted_from="parent",
+        )
+        retrieval = replace(
+            retrieval,
+            candidates=(exact, retrieval.candidates[1]),
+            relevant_chunks=(exact,),
+            structured_queries=("barão Fortaleza Âmbar",),
+            structured_rejections=(
+                StructuredRejection(
+                    "Lina Antiga",
+                    "Notas/Lina.md",
+                    "status histórico: morta",
+                    "Lina foi a Baronesa.",
+                ),
+            ),
+        )
         stream = StringIO()
         output = Console(file=stream, color_system=None, width=120)
 
@@ -279,6 +353,10 @@ class StrictRagTests(unittest.TestCase):
         self.assertIn("ACEITO", text)
         self.assertIn("REJEITADO", text)
         self.assertIn("Prévia: conteúdo explícito", text)
+        self.assertIn("Origem: structured_exact", text)
+        self.assertIn("Match estruturado: exact_role_match", text)
+        self.assertIn("Promovido de auxiliar: parent", text)
+        self.assertIn("Rejeição histórica", text)
 
     def test_cli_aliases_enable_same_debug_mode(self) -> None:
         parser = create_parser()

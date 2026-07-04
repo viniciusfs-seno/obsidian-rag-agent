@@ -61,6 +61,49 @@ STOPWORDS = QUESTION_WORDS | CONNECTORS | {
     "um",
     "uma",
 }
+ROLE_FAMILIES: dict[str, tuple[str, ...]] = {
+    "barao": ("barao", "baroes", "baronesa", "baronesas"),
+    "lider": ("lider", "lideres"),
+    "membro": ("membro", "membros"),
+    "chefe": ("chefe", "chefes"),
+    "representante": ("representante", "representantes"),
+    "responsavel": ("responsavel", "responsaveis"),
+    "figura de poder": ("figura de poder", "figuras de poder"),
+}
+LISTING_MARKERS = (
+    "quem sao",
+    "quais sao",
+    "quem foram",
+    "quais foram",
+    "quem e o atual",
+    "quem e a atual",
+    "liste",
+    "listar",
+    "atual",
+    "atualmente",
+)
+PAST_QUERY_MARKERS = ("quem foram", "quais foram", "antigo", "antiga", "historico", "historica", "durante")
+ACTIVE_STATUS = {"ativo", "ativa", "active", "em atividade"}
+HISTORICAL_STATUS = {
+    "morto",
+    "morta",
+    "falecido",
+    "falecida",
+    "inativo",
+    "inativa",
+    "historico",
+    "historica",
+    "substituido",
+    "substituida",
+}
+PRESENT_ROLE_LINK_RE = re.compile(
+    r"\b(?:e|atua\s+como|ocupa(?:\s+o\s+cargo\s+de)?|"
+    r"permanece\s+como|continua\s+como|segue\s+como)\b"
+    r"(?:\s+(?:o|a|um|uma|atual))*\s*$"
+)
+PAST_ROLE_LINK_RE = re.compile(
+    r"\b(?:foi|era)\b(?:\s+(?:o|a|um|uma|antigo|antiga))*\s*$"
+)
 
 
 class RetrievalError(RuntimeError):
@@ -74,7 +117,7 @@ class RetrievedChunk:
     path: str
     title: str
     chunk_index: int | str
-    distance: float
+    distance: float | None
     score: float
     relevant: bool
     profile: str
@@ -89,12 +132,43 @@ class RetrievedChunk:
     threshold_passed: bool = False
     auxiliary_kind: str | None = None
     context_included: bool = True
+    structured_reason: str | None = None
+    structured_excerpt: str | None = None
+    promoted_from: str | None = None
+    structured_rank: int | None = None
 
     @property
     def source_label(self) -> str:
+        if "structured_exact" in self.sources:
+            return "structured_exact"
         if len(self.sources) > 1:
             return "mixed"
         return self.sources[0] if self.sources else "vector"
+
+
+@dataclass(frozen=True, slots=True)
+class FactualListIntent:
+    detected: bool
+    current_required: bool
+    role_terms: tuple[str, ...] = ()
+    scope_terms: tuple[str, ...] = ()
+    structured_queries: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredRejection:
+    title: str
+    path: str
+    reason: str
+    excerpt: str
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredMatch:
+    record: IndexedChunk
+    reason: str
+    excerpt: str
+    priority: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +186,9 @@ class RetrievalResult:
     subqueries: tuple[str, ...] = ()
     ambiguities: tuple[RetrievalAmbiguity, ...] = ()
     expansions: tuple[str, ...] = ()
+    structured_queries: tuple[str, ...] = ()
+    structured_rejections: tuple[StructuredRejection, ...] = ()
+    limitations: tuple[str, ...] = ()
 
     @property
     def context_chunks(self) -> tuple[RetrievedChunk, ...]:
@@ -133,6 +210,13 @@ class IndexedChunk:
     aliases: tuple[str, ...]
     wikilinks: tuple[str, ...]
     tags: tuple[str, ...]
+    note_type: str = ""
+    status: str = ""
+    faccoes: tuple[str, ...] = ()
+    locais: tuple[str, ...] = ()
+    relacionados: tuple[str, ...] = ()
+    personagens: tuple[str, ...] = ()
+    eventos: tuple[str, ...] = ()
 
 
 def json_text_list(value: object) -> tuple[str, ...]:
@@ -153,6 +237,60 @@ def normalize_phrase(value: str) -> str:
         char for char in decomposed if not unicodedata.combining(char)
     )
     return " ".join(re.sub(r"[^a-z0-9]+", " ", without_marks).split())
+
+
+def _role_terms_in_question(question: str) -> tuple[str, ...]:
+    normalized = normalize_phrase(question)
+    found: list[str] = []
+    for family in ROLE_FAMILIES.values():
+        if any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in family):
+            found.extend(family)
+    return tuple(dict.fromkeys(found))
+
+
+def detect_factual_list_intent(
+    question: str,
+    *,
+    scope_terms: Sequence[str] = (),
+    structured_queries: Sequence[str] = (),
+) -> FactualListIntent:
+    normalized = normalize_phrase(question)
+    roles = _role_terms_in_question(question)
+    detected = bool(roles) and any(marker in normalized for marker in LISTING_MARKERS)
+    past_requested = any(marker in normalized for marker in PAST_QUERY_MARKERS) or bool(
+        re.search(r"\b(?:19|20)\d{2}\b", normalized)
+    )
+    present_listing = "quem sao" in normalized or "quais sao" in normalized
+    current_required = detected and not past_requested and (
+        present_listing or "atual" in normalized or "atualmente" in normalized
+    )
+    return FactualListIntent(
+        detected=detected,
+        current_required=current_required,
+        role_terms=roles,
+        scope_terms=tuple(dict.fromkeys(scope_terms)),
+        structured_queries=tuple(dict.fromkeys(structured_queries)),
+    )
+
+
+def _distance_key(distance: float | None) -> float:
+    return distance if distance is not None and math.isfinite(distance) else math.inf
+
+
+def format_distance(distance: float | None, digits: int = 6) -> str:
+    return f"{distance:.{digits}f}" if distance is not None else "N/A"
+
+
+def _plain_markdown(value: str) -> str:
+    text = re.sub(r"\[\[([^\]|#]+)(?:#[^\]|]+)?\|([^\]]+)\]\]", r"\2", value)
+    text = re.sub(r"\[\[([^\]|#]+)(?:#[^\]]+)?\]\]", r"\1", text)
+    text = re.sub(r"[*_`>#~-]+", " ", text)
+    return " ".join(text.split())
+
+
+def _excerpt(value: str, limit: int = 360) -> str:
+    compact = " ".join(value.split())
+    return compact if len(compact) <= limit else compact[:limit].rstrip() + "…"
 
 
 def _meaningful_tokens(value: str) -> set[str]:
@@ -267,7 +405,12 @@ def parse_retrieval_results(
         )
     ordered = sorted(
         raw_candidates,
-        key=lambda item: (not item.threshold_passed, item.score, item.distance, item.rank),
+        key=lambda item: (
+            not item.threshold_passed,
+            item.score,
+            _distance_key(item.distance),
+            item.rank,
+        ),
     )
     selected_ids = {
         item.chunk_id or f"legacy:{index}"
@@ -385,6 +528,13 @@ class RetrievalEngine:
                     aliases=json_text_list(metadata.get("aliases")),
                     wikilinks=json_text_list(metadata.get("wikilinks")),
                     tags=json_text_list(metadata.get("tags")),
+                    note_type=str(metadata.get("type") or ""),
+                    status=str(metadata.get("status") or ""),
+                    faccoes=json_text_list(metadata.get("faccoes")),
+                    locais=json_text_list(metadata.get("locais")),
+                    relacionados=json_text_list(metadata.get("relacionados")),
+                    personagens=json_text_list(metadata.get("personagens")),
+                    eventos=json_text_list(metadata.get("eventos")),
                 )
             )
         if not records:
@@ -417,7 +567,7 @@ class RetrievalEngine:
                 if key:
                     self.entity_labels.setdefault(key, link)
 
-    def decompose_question(self, question: str) -> tuple[str, ...]:
+    def _question_entities(self, question: str) -> list[str]:
         normalized_question = normalize_phrase(question)
         found: list[tuple[int, int, str]] = []
         for key, label in self.entity_labels.items():
@@ -442,8 +592,90 @@ class RetrievalEngine:
             if key and key not in seen:
                 seen.add(key)
                 entities.append(phrase)
+        return entities
+
+    def _role_complements(
+        self, role_terms: Sequence[str], scope_terms: Sequence[str]
+    ) -> tuple[str, ...]:
+        if not role_terms or not scope_terms:
+            return ()
+        role_pattern = re.compile(
+            r"\b(?:bar[aã]o|baronesa|l[ií]der|chefe|representante|respons[aá]vel)"
+            r"\s+d[oa]\s+\[\[([^\]|#]+)",
+            flags=re.IGNORECASE,
+        )
+        scopes = {normalize_phrase(value) for value in scope_terms}
+        complements: list[str] = []
+        for record in self.records:
+            searchable = " ".join(
+                (
+                    record.path,
+                    *record.tags,
+                    *record.wikilinks,
+                    *record.faccoes,
+                    *record.locais,
+                    record.document,
+                )
+            )
+            normalized_searchable = normalize_phrase(searchable)
+            if not all(scope in normalized_searchable for scope in scopes):
+                continue
+            for match in role_pattern.finditer(record.document):
+                target = match.group(1).strip()
+                if target and normalize_phrase(target) not in scopes:
+                    complements.append(target)
+        return tuple(dict.fromkeys(complements))
+
+    def listing_intent(self, question: str) -> FactualListIntent:
+        entities = self._question_entities(question)
+        initial = detect_factual_list_intent(question, scope_terms=entities)
+        if not initial.detected:
+            return initial
+        scopes = initial.scope_terms
+        role_labels = {
+            "barao": "barão",
+            "baroes": "barões",
+            "baronesa": "baronesa",
+            "baronesas": "baronesas",
+            "lider": "líder",
+            "lideres": "líderes",
+            "responsavel": "responsável",
+            "responsaveis": "responsáveis",
+        }
+        queries: list[str] = []
+        for scope in scopes or ("",):
+            for role in initial.role_terms:
+                label = role_labels.get(role, role)
+                queries.append(" ".join(part for part in (label, scope) if part))
+                if initial.current_required and role in {
+                    "barao",
+                    "baronesa",
+                    "lider",
+                    "chefe",
+                    "representante",
+                    "responsavel",
+                }:
+                    queries.append(
+                        " ".join(part for part in ("atual", label, scope) if part)
+                    )
+        for complement in self._role_complements(initial.role_terms, scopes):
+            for role in initial.role_terms:
+                if role.endswith("s"):
+                    continue
+                queries.append(f"{complement} {role_labels.get(role, role)}")
+        return detect_factual_list_intent(
+            question,
+            scope_terms=scopes,
+            structured_queries=tuple(dict.fromkeys(queries))[:32],
+        )
+
+    def decompose_question(self, question: str) -> tuple[str, ...]:
+        entities = self._question_entities(question)
+        intent = self.listing_intent(question)
         queries = [question.strip()]
         queries.extend(entities)
+        if intent.detected:
+            queries.extend(intent.structured_queries)
         if not entities:
             path_anchor = self._path_anchor_query(question)
             if path_anchor:
@@ -572,6 +804,196 @@ class RetrievalEngine:
             matches[chunk_id].add(subquery)
         return origins, matches
 
+    def _metadata_text(self, record: IndexedChunk) -> str:
+        return " ".join(
+            (
+                record.path,
+                record.title,
+                record.note_type,
+                record.status,
+                *record.aliases,
+                *record.tags,
+                *record.wikilinks,
+                *record.faccoes,
+                *record.locais,
+                *record.relacionados,
+                *record.personagens,
+                *record.eventos,
+            )
+        )
+
+    def _entity_names(self, record: IndexedChunk) -> tuple[str, ...]:
+        values = [record.title]
+        for alias in record.aliases:
+            key = normalize_phrase(alias)
+            if self.resolver.get(key, set()) == {record.path}:
+                values.append(alias)
+        return tuple(dict.fromkeys(value for value in values if value.strip()))
+
+    @staticmethod
+    def _fragments(document: str) -> list[tuple[str, int]]:
+        fragments: list[tuple[str, int]] = []
+        for line_match in re.finditer(r"[^\n]+", document):
+            raw_line = line_match.group(0).strip()
+            if not raw_line:
+                continue
+            offset = line_match.start()
+            cursor = 0
+            for part in re.split(r"(?<=[.!?])\s+", raw_line):
+                part = part.strip()
+                if part:
+                    position = raw_line.find(part, cursor)
+                    fragments.append((part, offset + max(position, 0)))
+                    cursor = max(position, 0) + len(part)
+        return fragments
+
+    @staticmethod
+    def _section_at(document: str, position: int) -> str:
+        headings = re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", document[:position])
+        return headings[-1].strip() if headings else ""
+
+    def _structured_matches(
+        self, intent: FactualListIntent
+    ) -> tuple[list[StructuredMatch], list[StructuredRejection]]:
+        if not intent.detected:
+            return [], []
+        role_terms = tuple(dict.fromkeys(intent.role_terms))
+        scopes = tuple(normalize_phrase(scope) for scope in intent.scope_terms)
+        matches: list[StructuredMatch] = []
+        rejections: list[StructuredRejection] = []
+        rejected_paths: set[str] = set()
+
+        for path, note_records in self.records_by_path.items():
+            representative = note_records[0]
+            metadata_normalized = normalize_phrase(self._metadata_text(representative))
+            scope_in_metadata = not scopes or all(
+                scope in metadata_normalized for scope in scopes
+            )
+            status = normalize_phrase(representative.status)
+            status_historical = status in HISTORICAL_STATUS
+            status_active = status in ACTIVE_STATUS
+            entity_names = self._entity_names(representative)
+            title_normalized = normalize_phrase(representative.title)
+            alias_values = tuple(normalize_phrase(value) for value in representative.aliases)
+            title_role = any(
+                re.search(rf"\b{re.escape(role)}\b", title_normalized)
+                for role in role_terms
+            )
+            alias_role = any(
+                re.search(rf"\b{re.escape(role)}\b", alias)
+                for role in role_terms
+                for alias in alias_values
+            )
+            metadata_role = title_role or alias_role
+            best: StructuredMatch | None = None
+            historical_excerpt: str | None = None
+
+            for record in note_records:
+                for fragment, position in self._fragments(record.document):
+                    plain = _plain_markdown(fragment)
+                    normalized = normalize_phrase(plain)
+                    role_positions = [
+                        match
+                        for role in role_terms
+                        for match in re.finditer(rf"\b{re.escape(role)}\b", normalized)
+                    ]
+                    if not role_positions:
+                        continue
+                    entity_positions = [
+                        match
+                        for name in entity_names
+                        if (key := normalize_phrase(name))
+                        for match in [re.search(rf"\b{re.escape(key)}\b", normalized)]
+                        if match is not None
+                    ]
+                    if not entity_positions:
+                        continue
+                    entity_match = min(entity_positions, key=lambda item: item.start())
+                    role_match = min(role_positions, key=lambda item: item.start())
+                    if role_match.start() < entity_match.end():
+                        continue
+                    normalized_window = normalized[entity_match.end() : role_match.start()]
+                    is_historical = bool(PAST_ROLE_LINK_RE.search(normalized_window))
+                    is_positive = bool(PRESENT_ROLE_LINK_RE.search(normalized_window))
+
+                    scope_in_fragment = not scopes or all(
+                        scope in normalized for scope in scopes
+                    )
+                    if not scope_in_fragment and not scope_in_metadata:
+                        continue
+                    if status_historical or (intent.current_required and is_historical):
+                        historical_excerpt = _excerpt(fragment)
+                        continue
+                    if not is_positive and intent.current_required:
+                        continue
+                    if not is_positive and not is_historical:
+                        continue
+
+                    section = normalize_phrase(self._section_at(record.document, position))
+                    explicit_current = "atual" in normalized or "atualmente" in normalized
+                    priority = 0 if explicit_current else 1 if status_active else 2
+                    if section in {"resumo", "estado atual"}:
+                        priority -= 1
+                    if not scope_in_fragment:
+                        priority += 1
+                    candidate = StructuredMatch(
+                        record=record,
+                        reason="exact_role_match",
+                        excerpt=_excerpt(fragment),
+                        priority=max(priority, 0),
+                    )
+                    if best is None or (
+                        candidate.priority,
+                        record.chunk_index,
+                    ) < (best.priority, best.record.chunk_index):
+                        best = candidate
+
+            if best is None and not status_historical and scope_in_metadata:
+                if (title_role or alias_role) and (
+                    not intent.current_required or status_active
+                ):
+                    values = [f"status: {representative.status or 'não informado'}"]
+                    if title_role:
+                        values.append(f"title: {representative.title}")
+                    if alias_role:
+                        values.append("aliases: " + ", ".join(representative.aliases))
+                    best = StructuredMatch(
+                        record=representative,
+                        reason=(
+                            "exact_title_match" if title_role else "exact_frontmatter_match"
+                        ),
+                        excerpt="; ".join(values),
+                        priority=3,
+                    )
+
+            if best is not None:
+                matches.append(best)
+            elif historical_excerpt is not None or (status_historical and metadata_role):
+                if path not in rejected_paths:
+                    rejected_paths.add(path)
+                    reason = (
+                        f"status histórico: {representative.status}"
+                        if status_historical
+                        else "predicado histórico para consulta atual"
+                    )
+                    rejections.append(
+                        StructuredRejection(
+                            title=representative.title,
+                            path=path,
+                            reason=reason,
+                            excerpt=historical_excerpt or f"status: {representative.status}",
+                        )
+                    )
+
+        matches.sort(
+            key=lambda item: (
+                item.priority,
+                item.record.path.casefold(),
+                item.record.chunk_index,
+            )
+        )
+        return matches, rejections
+
     def _make_chunk(
         self,
         record: IndexedChunk,
@@ -581,6 +1003,10 @@ class RetrievalEngine:
         matches: set[str],
         *,
         auxiliary_kind: str | None = None,
+        structured_reason: str | None = None,
+        structured_excerpt: str | None = None,
+        promoted_from: str | None = None,
+        structured_rank: int | None = None,
     ) -> RetrievedChunk:
         boost, reasons = lexical_boost(
             question, record.title, record.path, record.aliases, record.wikilinks
@@ -609,6 +1035,10 @@ class RetrievalEngine:
             sources=tuple(sorted(sources)),
             matched_subqueries=tuple(sorted(query for query in matches if query)),
             auxiliary_kind=auxiliary_kind,
+            structured_reason=structured_reason,
+            structured_excerpt=structured_excerpt,
+            promoted_from=promoted_from,
+            structured_rank=structured_rank,
         )
 
     def _best_distance(
@@ -656,6 +1086,7 @@ class RetrievalEngine:
         question: str,
         embedder: Callable[[str, Sequence[str]], list[list[float]]],
     ) -> RetrievalResult:
+        intent = self.listing_intent(question)
         subqueries = self.decompose_question(question)
         embeddings = embedder(self.config.embedding_model, list(subqueries))
         if len(embeddings) != len(subqueries):
@@ -704,16 +1135,86 @@ class RetrievalEngine:
             key=lambda item: (
                 not item.threshold_passed,
                 item.score,
-                item.distance,
+                _distance_key(item.distance),
                 item.path.casefold(),
                 int(item.chunk_index),
             )
         )
-        primaries = [
+        semantic_primaries = [
             replace(item, relevant=True)
             for item in raw_candidates
             if item.threshold_passed
-        ][: self.config.top_k]
+        ]
+
+        structured_matches, structured_rejections = self._structured_matches(intent)
+        raw_by_id = {chunk.chunk_id: chunk for chunk in raw_candidates}
+        structured_chunks: list[RetrievedChunk] = []
+        for match in structured_matches:
+            record = match.record
+            if _blocked_by_profile(record.path, record.tags, self.profile_name):
+                continue
+            promoted_from = None
+            if self.config.parent_window and any(
+                primary.path == record.path
+                and abs(int(primary.chunk_index) - record.chunk_index)
+                <= self.config.parent_window
+                and primary.chunk_id != record.chunk_id
+                for primary in semantic_primaries
+            ):
+                promoted_from = "parent"
+            elif any(
+                normalize_phrase(link) in self.resolver
+                and record.path in self.resolver[normalize_phrase(link)]
+                for primary in semantic_primaries
+                for link in self.by_id.get(primary.chunk_id, record).wikilinks
+            ):
+                promoted_from = "wikilink"
+            existing = raw_by_id.get(record.chunk_id)
+            exact = self._make_chunk(
+                record,
+                question,
+                self._best_distance(record, embeddings),
+                set(existing.sources if existing else ()) | {"structured_exact"},
+                set(existing.matched_subqueries if existing else ()),
+                structured_reason=match.reason,
+                structured_excerpt=match.excerpt,
+                promoted_from=promoted_from,
+                structured_rank=match.priority,
+            )
+            structured_chunks.append(exact)
+            raw_by_id[record.chunk_id] = exact
+
+        structured_chunks.sort(
+            key=lambda item: (
+                item.structured_rank if item.structured_rank is not None else 99,
+                _distance_key(item.distance),
+                item.path.casefold(),
+                int(item.chunk_index),
+            )
+        )
+        selected_exact = structured_chunks[: self.config.top_k]
+        selected_exact_ids = {chunk.chunk_id for chunk in selected_exact}
+        remaining = 0 if selected_exact else self.config.top_k
+        selected_semantic = [
+            chunk
+            for chunk in semantic_primaries
+            if chunk.chunk_id not in selected_exact_ids
+        ][:remaining]
+        primaries = [
+            replace(chunk, relevant=True, auxiliary_kind=None)
+            for chunk in (*selected_exact, *selected_semantic)
+        ]
+        limitations: list[str] = []
+        if selected_exact:
+            limitations.append(
+                "A busca estruturada identificou somente as correspondências literais "
+                "citadas; isso não comprova que não existam outros titulares."
+            )
+        if len(structured_chunks) > self.config.top_k:
+            limitations.append(
+                "A busca estruturada encontrou mais correspondências literais do que "
+                f"top_k={self.config.top_k}; a lista foi truncada."
+            )
 
         ambiguities = list(self._ambiguities(subqueries))
         ambiguous_keys = {normalize_phrase(item.term) for item in ambiguities}
@@ -792,21 +1293,30 @@ class RetrievalEngine:
                     )
                 )
 
-        primaries.sort(key=lambda item: (item.score, item.distance, item.path.casefold()))
+        primaries.sort(
+            key=lambda item: (
+                "structured_exact" not in item.sources,
+                item.structured_rank if item.structured_rank is not None else 99,
+                item.score,
+                _distance_key(item.distance),
+                item.path.casefold(),
+            )
+        )
         primaries = [
             replace(chunk, rank=rank, evidence_id=f"E{rank}")
             for rank, chunk in enumerate(primaries, start=1)
         ]
         selected_by_id = {chunk.chunk_id: chunk for chunk in primaries}
-        candidate_map = {chunk.chunk_id: chunk for chunk in raw_candidates}
+        candidate_map = dict(raw_by_id)
         candidate_map.update(selected_by_id)
         ordered_candidates = sorted(
             candidate_map.values(),
             key=lambda item: (
                 item.chunk_id not in selected_by_id,
+                "structured_exact" not in item.sources,
                 not item.threshold_passed,
                 item.score,
-                item.distance,
+                _distance_key(item.distance),
             ),
         )[:candidate_limit]
         candidates = tuple(
@@ -819,7 +1329,7 @@ class RetrievalEngine:
         auxiliary.sort(
             key=lambda item: (
                 item.auxiliary_kind != "wikilink",
-                item.distance,
+                _distance_key(item.distance),
                 item.path.casefold(),
                 int(item.chunk_index),
             )
@@ -838,4 +1348,7 @@ class RetrievalEngine:
             subqueries=subqueries,
             ambiguities=tuple(ambiguities),
             expansions=tuple(expansions),
+            structured_queries=intent.structured_queries,
+            structured_rejections=tuple(structured_rejections),
+            limitations=tuple(limitations),
         )

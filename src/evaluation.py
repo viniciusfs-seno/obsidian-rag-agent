@@ -277,7 +277,11 @@ def evaluate_result(
         notes.append("Fontes esperadas ausentes: " + ", ".join(missing_sources))
     if not notes:
         notes.append("Comportamento e expectativas atendidos.")
-    distances = [chunk.distance for chunk in result.retrieval.candidates]
+    distances = [
+        chunk.distance
+        for chunk in result.retrieval.candidates
+        if chunk.distance is not None
+    ]
     preview = " ".join(answer_text.split())
     if len(preview) > 600:
         preview = preview[:600].rstrip() + "…"

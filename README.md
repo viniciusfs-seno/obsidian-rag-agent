@@ -218,12 +218,38 @@ Limitações conhecidas:
 - A pergunta original é complementada por entidades e pares de entidades,
   respeitando `max_subqueries`.
 - A busca textual considera título, arquivo, aliases, path, wikilinks e corpo.
-- Todos os candidatos, inclusive textuais, precisam passar por `max_distance`.
+- Candidatos vetoriais e textuais genéricos precisam passar por `max_distance`.
 - `parent_window` inclui chunks vizinhos como contexto auxiliar. Eles não são
   citáveis e não contam como evidência principal.
 - A expansão por wikilinks consulta notas diretamente ligadas. Um destino
   ambíguo nunca é escolhido automaticamente.
 - Contextos auxiliares não podem sustentar afirmações factuais sozinhos.
+
+### Listagens factuais e `structured_exact`
+
+Perguntas de cargo ou hierarquia, como “Quem são os barões da Fortaleza
+Âmbar atualmente?”, recebem uma busca estruturada adicional. Ela examina
+literalmente títulos, aliases, tags, frontmatter, headings, Resumo, Estado atual
+e corpo dos chunks já indexados.
+
+As três origens têm funções diferentes:
+
+- `vector` encontra proximidade semântica e continua sujeito à distância L2;
+- `text`, `title`, `alias` e `wikilink` melhoram a cobertura lexical, mas também
+  continuam sujeitos a `max_distance`;
+- `structured_exact` exige uma declaração verificável que ligue a entidade ao
+  cargo e ao escopo, como “Orion Vale é o Barão Industrial”. Somente essa origem
+  pode atravessar o limiar vetorial.
+
+Quando a pergunta pede titulares atuais, predicados no passado e status
+históricos são rejeitados. Um parent ou wikilink só se torna evidência principal
+se o próprio chunk contiver a declaração literal. O debug mostra o motivo, o
+trecho correspondente, eventuais promoções e rejeições históricas.
+
+Essa busca não transforma tags soltas ou proximidade de palavras em fatos. Ela
+também respeita `top_k`; se houver mais correspondências que o limite, a resposta
+informa que a lista foi truncada e não afirma que todos os titulares possíveis
+foram encontrados.
 
 ## Avaliação privada
 

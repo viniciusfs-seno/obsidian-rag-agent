@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -13,11 +14,12 @@ from chat_vault import RagAnswer, RagResult
 from index_vault import IndexStats
 from src.config import AppConfig, ConfigError, IndexProfile
 from src.rag_service import RagQueryOptions, RagService
-from src.retrieval import RetrievalResult, RetrievedChunk
+from src.retrieval import RetrievalResult, RetrievedChunk, StructuredRejection
 from ui_gradio import (
     clear_visual_history,
     evidence_state,
     execute_chat_turn,
+    render_debug,
     safe_obsidian_uri,
     source_rows,
 )
@@ -179,6 +181,41 @@ class UiHelpersTests(unittest.TestCase):
         self.assertEqual(rows[0][5:7], ["evidência principal", "citada"])
         self.assertEqual(rows[1][5:7], ["auxiliar", "não citável"])
         self.assertEqual(rows[0][4], "mixed")
+
+    def test_ui_displays_structured_source_and_historical_rejection(self) -> None:
+        base = make_result()
+        exact = replace(
+            base.retrieval.relevant_chunks[0],
+            distance=None,
+            sources=("structured_exact", "text"),
+            structured_reason="exact_role_match",
+            structured_excerpt="Orion Vale é o Barão Industrial.",
+            promoted_from="parent",
+        )
+        retrieval = replace(
+            base.retrieval,
+            candidates=(exact,),
+            relevant_chunks=(exact,),
+            auxiliary_chunks=(),
+            structured_queries=("barão Fortaleza Âmbar",),
+            structured_rejections=(
+                StructuredRejection(
+                    "Lina Antiga",
+                    "Notas/Lina Antiga.md",
+                    "status histórico: morta",
+                    "Lina foi a antiga Baronesa.",
+                ),
+            ),
+        )
+        result = replace(base, retrieval=retrieval)
+
+        rows = source_rows(result, make_config())
+        debug = render_debug(result, make_config())
+
+        self.assertEqual(rows[0][3:7], ["N/A", "structured_exact", "evidência principal", "citada"])
+        self.assertIn("exact_role_match", debug)
+        self.assertIn("promovido de parent", debug)
+        self.assertIn("Rejeições históricas", debug)
 
     def test_evidence_states(self) -> None:
         config = make_config()
