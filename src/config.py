@@ -42,6 +42,11 @@ class AppConfig:
     default_profile: str
     global_ignored_dirs: tuple[str, ...]
     profiles: dict[str, IndexProfile]
+    hybrid_search: bool = True
+    parent_window: int = 1
+    wikilink_expansion: bool = True
+    max_wikilink_expansions: int = 3
+    max_subqueries: int = 8
 
     def get_profile(self, name: str | None = None) -> IndexProfile:
         selected = name or self.default_profile
@@ -125,6 +130,13 @@ def _number(data: dict[str, Any], key: str, default: float) -> float:
     return result
 
 
+def _boolean(data: dict[str, Any], key: str, default: bool) -> bool:
+    value = data.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"A opção '{key}' deve ser true ou false.")
+    return value
+
+
 def _text_list(value: Any, label: str) -> tuple[str, ...]:
     if not isinstance(value, list) or any(
         not isinstance(item, str) or not item.strip() for item in value
@@ -179,6 +191,11 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
     top_k = _integer(loaded, "top_k")
     max_distance = _number(loaded, "max_distance", 1.20)
     min_relevant_chunks = _integer(loaded, "min_relevant_chunks", 2)
+    hybrid_search = _boolean(loaded, "hybrid_search", True)
+    parent_window = _integer(loaded, "parent_window", 1)
+    wikilink_expansion = _boolean(loaded, "wikilink_expansion", True)
+    max_wikilink_expansions = _integer(loaded, "max_wikilink_expansions", 3)
+    max_subqueries = _integer(loaded, "max_subqueries", 8)
 
     if chunk_size <= 0:
         raise ConfigError("A opção 'chunk_size' deve ser maior que zero.")
@@ -194,6 +211,14 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         raise ConfigError(
             "A opção 'min_relevant_chunks' deve estar entre 1 e 'top_k'."
         )
+    if parent_window < 0 or parent_window > 3:
+        raise ConfigError("A opção 'parent_window' deve estar entre 0 e 3.")
+    if max_wikilink_expansions < 0:
+        raise ConfigError(
+            "A opção 'max_wikilink_expansions' deve ser maior ou igual a zero."
+        )
+    if max_subqueries < 1 or max_subqueries > 16:
+        raise ConfigError("A opção 'max_subqueries' deve estar entre 1 e 16.")
 
     profiles = _load_profiles(loaded)
     default_profile = _required_text(loaded, "default_profile")
@@ -222,6 +247,11 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         default_profile=default_profile,
         global_ignored_dirs=global_ignored_dirs,
         profiles=profiles,
+        hybrid_search=hybrid_search,
+        parent_window=parent_window,
+        wikilink_expansion=wikilink_expansion,
+        max_wikilink_expansions=max_wikilink_expansions,
+        max_subqueries=max_subqueries,
     )
 
 

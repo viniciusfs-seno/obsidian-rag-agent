@@ -27,6 +27,10 @@ data/*.db
 # Relatórios gerados localmente
 reports/
 
+# Avaliações privadas do vault
+eval/private_questions.yaml
+eval/*.private.yaml
+
 # Logs e temporários
 *.log
 *.tmp

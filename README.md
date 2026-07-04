@@ -10,7 +10,7 @@ vetorial persistente.
 - Filtra notas por perfil, pasta e tags.
 - Extrai frontmatter, aliases, tags e wikilinks sem modificar as notas.
 - Divide o conteúdo em chunks e cria embeddings locais.
-- Recupera evidências, aplica limiar de distância e boosts conservadores.
+- Combina busca vetorial e textual, aplica limiar de distância e boosts conservadores.
 - Gera respostas em português com evidências e limitações explícitas.
 - Produz relatórios locais de qualidade do vault.
 
@@ -26,9 +26,11 @@ vetorial persistente.
 
 1. `index_vault.py` lê o perfil selecionado e gera embeddings via Ollama.
 2. Os chunks e metadados são persistidos em uma coleção local do ChromaDB.
-3. `chat_vault.py` recupera candidatos, filtra por distância e gera a resposta.
+3. `chat_vault.py` decompõe a pergunta, combina candidatos vetoriais e textuais,
+   filtra por distância e gera a resposta.
 4. `vault_report.py` analisa o vault em modo somente leitura e grava o relatório
    fora dele.
+5. `eval_rag.py` executa perguntas privadas e grava métricas em `reports/`.
 
 O perfil `lore` usa a coleção principal. Perfis adicionais usam coleções
 sufixadas para não misturar fontes com finalidades diferentes.
@@ -91,6 +93,16 @@ real do vault. No WSL, use `/mnt/c/...`; caminhos Windows como
 Os campos principais controlam modelos, chunking, quantidade de candidatos,
 limiar de distância, quantidade mínima de evidências e perfis de indexação.
 
+As opções de recuperação avançada são:
+
+```yaml
+hybrid_search: true
+parent_window: 1
+wikilink_expansion: true
+max_wikilink_expansions: 3
+max_subqueries: 8
+```
+
 ### Perfis
 
 - `lore`: conteúdo narrativo principal; exclui modelos, links pendentes,
@@ -129,7 +141,8 @@ afirmação em vez de recorrer a conhecimento geral.
 ### Diagnóstico
 
 `--debug` e `--show-context` são equivalentes. Eles mostram modelos, perfil,
-distâncias, score reranqueado, boosts, paths e uma prévia dos chunks:
+subconsultas, origem dos candidatos, distâncias, score reranqueado, boosts,
+ambiguidades, expansões, chunks auxiliares, paths e prévias:
 
 ```bash
 python3 chat_vault.py --profile lore --debug "O que aconteceu no Evento Exemplo?"
@@ -147,6 +160,45 @@ python3 chat_vault.py --profile lore --verify "Como duas facções estão relaci
 
 Essa opção aumenta o tempo de resposta. Se a verificação falhar, o rascunho não
 é apresentado como resposta verificada.
+
+## Como funciona a recuperação híbrida
+
+- A pergunta original é complementada por entidades e pares de entidades,
+  respeitando `max_subqueries`.
+- A busca textual considera título, arquivo, aliases, path, wikilinks e corpo.
+- Todos os candidatos, inclusive textuais, precisam passar por `max_distance`.
+- `parent_window` inclui chunks vizinhos como contexto auxiliar. Eles não são
+  citáveis e não contam como evidência principal.
+- A expansão por wikilinks consulta notas diretamente ligadas. Um destino
+  ambíguo nunca é escolhido automaticamente.
+- Contextos auxiliares não podem sustentar afirmações factuais sozinhos.
+
+## Avaliação privada
+
+Copie o exemplo público e substitua as entidades fictícias somente no arquivo
+local ignorado:
+
+```bash
+cp eval/private_questions.example.yaml eval/private_questions.yaml
+python3 eval_rag.py --profile lore
+python3 eval_rag.py --profile lore --verify
+python3 eval_rag.py --profile lore --limit 5
+python3 eval_rag.py --profile lore --id personagem_aurora
+```
+
+O arquivo `eval/private_questions.yaml` pode revelar entidades e relações do
+vault e nunca deve ser commitado. Arquivos `eval/*.private.yaml` também são
+ignorados. O exemplo versionado deve conter apenas dados fictícios.
+
+O relatório privado é salvo em `reports/eval_report_<perfil>.md`:
+
+- `PASS`: comportamento e expectativas verificáveis foram atendidos;
+- `WARN`: resposta segura, mas parcial, ambígua ou com cobertura incompleta;
+- `FAIL`: resposta indevida, recusa de caso respondível, evidência inválida,
+  termo proibido ou erro de execução.
+
+O relatório inclui apenas uma prévia curta da resposta. Um `FAIL` faz a CLI
+retornar código `1`; somente `PASS/WARN` retorna `0`.
 
 ## Relatório do vault
 
@@ -197,6 +249,7 @@ Nunca versione:
 - o vault ou cópias dele;
 - `config.yaml` ou `.env`;
 - `reports/`;
+- `eval/private_questions.yaml` e `eval/*.private.yaml`;
 - `data/chroma/` ou bancos locais;
 - backups, exports e logs.
 
@@ -235,9 +288,8 @@ naturalmente mais lento.
 
 ## Roadmap
 
-- Recuperação híbrida e consultas multi-entidade.
 - Indexação incremental por arquivo alterado.
-- Métricas automatizadas de qualidade da recuperação.
+- Comparação histórica de métricas de avaliação.
 - Interface local opcional.
 - Escrita no vault somente em uma versão futura, separada e com confirmação
   explícita; o projeto atual continuará read-only por padrão.

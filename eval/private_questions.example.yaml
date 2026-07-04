@@ -1,0 +1,36 @@
+version: 1
+
+# Copie este arquivo para private_questions.yaml e use apenas dados do seu vault.
+# private_questions.yaml é ignorado pelo Git.
+questions:
+  - id: personagem_aurora
+    question: "Quem é a Personagem Aurora?"
+    expected_behavior: answer
+    expected_terms: ["Personagem Aurora"]
+    expected_sources: ["Personagem Aurora"]
+    forbidden_terms: []
+    notes: "Exemplo fictício de pergunta direta."
+
+  - id: aurora_cidade_ambar
+    question: "Qual é a relação entre a Personagem Aurora e a Cidade Âmbar?"
+    expected_behavior: answer
+    expected_terms: ["Personagem Aurora", "Cidade Âmbar"]
+    expected_sources: []
+    forbidden_terms: []
+    notes: "Exemplo fictício de pergunta relacional."
+
+  - id: oraculo_ambiguo
+    question: "O que significa Oráculo neste contexto?"
+    expected_behavior: ambiguous
+    expected_terms: []
+    expected_sources: []
+    forbidden_terms: []
+    notes: "Use quando duas notas válidas compartilham o mesmo alias."
+
+  - id: conhecimento_externo
+    question: "Qual é a capital do País Externo?"
+    expected_behavior: no_evidence
+    expected_terms: []
+    expected_sources: []
+    forbidden_terms: ["Capital Inventada"]
+    notes: "O agente deve recusar conhecimento ausente no vault."

@@ -110,6 +110,7 @@ class StrictRagTests(unittest.TestCase):
         self.assertIn("Não encontrei evidência suficiente", result.answer.answer)
         self.assertEqual(result.answer.evidence_ids, ())
         self.assertFalse(result.verified)
+        self.assertEqual(result.llm_calls, 0)
 
     def test_sufficient_context_returns_structured_sections(self) -> None:
         config = make_config()
@@ -163,14 +164,42 @@ class StrictRagTests(unittest.TestCase):
         self.assertIn("Não encontrei evidência suficiente", result.answer.answer)
         self.assertNotIn("ID inventado", render_response(result))
 
+    def test_speculative_bridge_is_discarded(self) -> None:
+        config = make_config()
+        retrieval = parse_retrieval_results(make_results([0.7, 0.8]), 1.2)
+
+        def generator(_config, _question, _chunks, _low_evidence):
+            return RagAnswer(
+                "Os fatos podem indicar uma ligação secreta.",
+                ("E1",),
+                (),
+            )
+
+        result = answer_from_retrieval(
+            config, "pergunta relacional", retrieval, generator=generator
+        )
+
+        self.assertFalse(result.answer.answerable)
+        self.assertIn("linguagem inferencial", result.answer.limitations[0])
+        self.assertNotIn("ligação secreta", render_response(result))
+
     def test_invalid_json_and_unknown_evidence_ids_are_rejected(self) -> None:
         with self.assertRaises(QueryError):
             parse_structured_answer("não é json", ["E1"])
         with self.assertRaises(UnsupportedEvidenceError):
             parse_structured_answer(
-                '{"answer":"invenção","evidence_ids":["E99"],"limitations":[]}',
+                '{"answerable":true,"answer":"invenção","evidence_ids":["E99"],"limitations":[]}',
                 ["E1"],
             )
+
+    def test_model_can_fail_closed_when_context_is_not_answerable(self) -> None:
+        answer = parse_structured_answer(
+            '{"answerable":false,"answer":"sem base","evidence_ids":[],"limitations":["ausente"]}',
+            ["E1"],
+        )
+
+        self.assertFalse(answer.answerable)
+        self.assertEqual(answer.evidence_ids, ())
 
     def test_question_stays_after_context_to_avoid_truncation(self) -> None:
         config = make_config()
@@ -209,6 +238,7 @@ class StrictRagTests(unittest.TestCase):
         )
 
         self.assertTrue(result.verified)
+        self.assertEqual(result.llm_calls, 2)
         self.assertEqual(result.answer.answer, "Resposta corrigida.")
         self.assertNotIn("Rascunho impreciso", render_response(result))
 

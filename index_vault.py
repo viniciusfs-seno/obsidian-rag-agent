@@ -211,7 +211,11 @@ def rebuild_index(
             for chunk_index, chunk in enumerate(chunks):
                 batch_ids.append(stable_id(relative_path, chunk_index, chunk))
                 batch_documents.append(chunk)
-                semantic_header = [f"TÍTULO: {note.title}", f"TYPE: {note.note_type}"]
+                semantic_header = [
+                    f"TÍTULO: {note.title}",
+                    f"CAMINHO: {relative_path}",
+                    f"TYPE: {note.note_type}",
+                ]
                 if note.aliases:
                     semantic_header.append(f"ALIASES: {', '.join(note.aliases)}")
                 if note.tags:

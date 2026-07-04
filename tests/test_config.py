@@ -57,6 +57,11 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.max_distance, 1.2)
             self.assertEqual(config.min_relevant_chunks, 2)
             self.assertEqual(config.default_profile, "lore")
+            self.assertTrue(config.hybrid_search)
+            self.assertEqual(config.parent_window, 1)
+            self.assertTrue(config.wikilink_expansion)
+            self.assertEqual(config.max_wikilink_expansions, 3)
+            self.assertEqual(config.max_subqueries, 8)
             self.assertEqual(config.collection_for_profile("support"), "test_collection_support")
 
     def test_invalid_chunk_overlap_is_rejected(self) -> None:
@@ -85,6 +90,20 @@ class ConfigTests(unittest.TestCase):
             ("max_distance: .inf\n", "max_distance"),
             ("min_relevant_chunks: 0\n", "min_relevant_chunks"),
             ("min_relevant_chunks: 4\n", "min_relevant_chunks"),
+        )
+        for addition, expected_message in cases:
+            with self.subTest(addition=addition), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "config.yaml"
+                path.write_text(VALID_CONFIG + addition, encoding="utf-8")
+                with self.assertRaisesRegex(ConfigError, expected_message):
+                    load_config(path)
+
+    def test_invalid_retrieval_settings_are_rejected(self) -> None:
+        cases = (
+            ('hybrid_search: "enabled"\n', "hybrid_search"),
+            ("parent_window: 4\n", "parent_window"),
+            ("max_wikilink_expansions: -1\n", "max_wikilink_expansions"),
+            ("max_subqueries: 17\n", "max_subqueries"),
         )
         for addition, expected_message in cases:
             with self.subTest(addition=addition), tempfile.TemporaryDirectory() as directory:
