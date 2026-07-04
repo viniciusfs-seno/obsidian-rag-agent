@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import Sequence
+from typing import Callable, Sequence
 import unicodedata
 
 import yaml
 
 from chat_vault import RagResult
-from src.config import AppConfig
+from src.config import AppConfig, PROJECT_ROOT
 
 
 EXPECTED_BEHAVIORS = {"answer", "no_evidence", "limited_evidence", "ambiguous"}
@@ -49,6 +49,19 @@ class EvalRecord:
     calibration_notes: tuple[str, ...]
     answer_preview: str
     error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationSummary:
+    records: tuple[EvalRecord, ...]
+    pass_count: int
+    warn_count: int
+    fail_count: int
+    report_path: Path
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.fail_count else 0
 
 
 def _text(value: object, label: str) -> str:
@@ -342,3 +355,81 @@ def render_eval_report(
             lines.extend(["", "> " + record.answer_preview.replace("\n", " ")])
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def run_evaluation(
+    *,
+    profile: str = "lore",
+    verify: bool = False,
+    limit: int | None = None,
+    question_id: str | None = None,
+    questions_path: Path | str | None = None,
+    output_path: Path | str | None = None,
+    session=None,
+    query: Callable[[str, bool], RagResult] | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> EvaluationSummary:
+    """Executa a avaliação sem depender da interface CLI ou gráfica."""
+    if limit is not None and (isinstance(limit, bool) or limit <= 0):
+        raise EvaluationError("O limite da avaliação deve ser maior que zero.")
+
+    source = Path(questions_path) if questions_path else (
+        PROJECT_ROOT / "eval" / "private_questions.yaml"
+    )
+    questions = list(load_questions(source))
+    if question_id:
+        questions = [item for item in questions if item.question_id == question_id]
+        if not questions:
+            raise EvaluationError(f"ID de avaliação não encontrado: {question_id}")
+    if limit is not None:
+        questions = questions[:limit]
+
+    if session is None:
+        from chat_vault import prepare_session
+
+        session = prepare_session(profile)
+    if session.engine.profile_name != profile:
+        raise EvaluationError("A sessão preparada usa outro perfil de avaliação.")
+
+    if query is None:
+        from chat_vault import ask
+
+        def query(question: str, verify_answer: bool) -> RagResult:
+            return ask(
+                question,
+                verify=verify_answer,
+                profile_name=profile,
+                session=session,
+            )
+
+    destination = Path(output_path) if output_path else (
+        PROJECT_ROOT / "reports" / f"eval_report_{profile}.md"
+    )
+    destination = destination.expanduser().resolve(strict=False)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    records: list[EvalRecord] = []
+    for case in questions:
+        if progress:
+            progress(case.question_id)
+        try:
+            result = query(case.question, verify)
+            records.append(evaluate_result(case, result, session.config))
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            records.append(failed_record(case, exc))
+        destination.write_text(
+            render_eval_report(records, profile=profile, verify=verify),
+            encoding="utf-8",
+        )
+
+    pass_count = sum(item.status == "PASS" for item in records)
+    warn_count = sum(item.status == "WARN" for item in records)
+    fail_count = sum(item.status == "FAIL" for item in records)
+    return EvaluationSummary(
+        records=tuple(records),
+        pass_count=pass_count,
+        warn_count=warn_count,
+        fail_count=fail_count,
+        report_path=destination,
+    )

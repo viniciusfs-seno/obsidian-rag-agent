@@ -688,8 +688,12 @@ def render_response(result: RagResult) -> str:
     return "\n".join(lines)
 
 
-def prepare_session(profile_name: str | None = None) -> RagSession:
-    config = load_config()
+def prepare_session(
+    profile_name: str | None = None,
+    *,
+    config: AppConfig | None = None,
+) -> RagSession:
+    config = config or load_config()
     validate_vault(config.vault_path)
     collection, _count, metric, profile = _open_collection(config, profile_name)
     ensure_models([config.embedding_model])

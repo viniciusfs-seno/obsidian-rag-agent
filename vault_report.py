@@ -10,7 +10,7 @@ import unicodedata
 
 from rich.console import Console
 
-from src.config import ConfigError, PROJECT_ROOT, load_config, validate_vault
+from src.config import AppConfig, ConfigError, PROJECT_ROOT, load_config, validate_vault
 from src.obsidian import evaluate_profile, iter_markdown_files, parse_note, should_ignore
 
 
@@ -189,8 +189,13 @@ def _outside_vault(output: Path, vault: Path) -> None:
     raise ReportError("O relatório deve ser salvo fora do vault.")
 
 
-def run(profile_name: str | None = None, output: str | None = None) -> ReportStats:
-    config = load_config()
+def run(
+    profile_name: str | None = None,
+    output: str | None = None,
+    *,
+    config: AppConfig | None = None,
+) -> ReportStats:
+    config = config or load_config()
     validate_vault(config.vault_path)
     profile = config.get_profile(profile_name)
     output_path = (

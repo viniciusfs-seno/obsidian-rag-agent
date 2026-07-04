@@ -13,6 +13,7 @@ vetorial persistente.
 - Combina busca vetorial e textual, aplica limiar de distância e boosts conservadores.
 - Gera respostas em português com evidências e limitações explícitas.
 - Produz relatórios locais de qualidade do vault.
+- Oferece uma interface Gradio local para chat, diagnóstico e ações read-only.
 
 ## O que o projeto não faz
 
@@ -31,6 +32,8 @@ vetorial persistente.
 4. `vault_report.py` analisa o vault em modo somente leitura e grava o relatório
    fora dele.
 5. `eval_rag.py` executa perguntas privadas e grava métricas em `reports/`.
+6. `ui_gradio.py` reutiliza essas mesmas funções em uma interface ligada somente
+   ao loopback local.
 
 O perfil `lore` usa a coleção principal. Perfis adicionais usam coleções
 sufixadas para não misturar fontes com finalidades diferentes.
@@ -101,7 +104,14 @@ parent_window: 1
 wikilink_expansion: true
 max_wikilink_expansions: 3
 max_subqueries: 8
+ui_host: "127.0.0.1"
+ui_port: 7860
+obsidian_vault_name: "NOME_DO_SEU_VAULT"
 ```
+
+`ui_host` aceita somente `127.0.0.1`, `localhost` ou `::1`. O nome do vault é
+usado apenas para montar links locais `obsidian://`; quando omitido, o nome da
+pasta configurada em `vault_path` é usado.
 
 ### Perfis
 
@@ -160,6 +170,48 @@ python3 chat_vault.py --profile lore --verify "Como duas facções estão relaci
 
 Essa opção aumenta o tempo de resposta. Se a verificação falhar, o rascunho não
 é apresentado como resposta verificada.
+
+## Interface gráfica local
+
+O Gradio é instalado junto com `requirements.txt`. Com a virtualenv ativa:
+
+```bash
+python3 ui_gradio.py
+```
+
+A página abre em `http://127.0.0.1:7860` por padrão. A interface nunca usa
+`share=True`, não cria túnel público, não oferece autenticação e recusa bind em
+`0.0.0.0`. Ela foi projetada para uso individual e local; não a exponha por
+proxy reverso, encaminhamento de porta ou rede pública.
+
+Na aba **Chat**:
+
+- escolha `lore`, `all` ou `support`;
+- ative verificação para uma segunda revisão local pelo modelo;
+- ative debug para ver subconsultas, distâncias, boosts, ambiguidades,
+  expansões por wikilink e chunks auxiliares;
+- ajuste `top_k`, `max_distance` e `min_relevant_chunks` apenas para a sessão;
+- consulte fontes principais e auxiliares e, quando configurado, abra a nota por
+  URI `obsidian://`.
+
+O histórico é exclusivamente visual: cada pergunta é recuperada de forma
+independente e mensagens anteriores não são enviadas ao RAG. Atualizar a página
+ou clicar em **Limpar conversa** apaga esse estado, e perguntas/respostas não são
+gravadas pelo projeto.
+
+Na aba **Ações read-only**, a reindexação escreve apenas no ChromaDB local e o
+relatório é salvo em `reports/`. Na aba **Avaliação privada**, o arquivo local
+`eval/private_questions.yaml` é executado e o resumo PASS/WARN/FAIL é exibido;
+o relatório completo continua em `reports/eval_report_<perfil>.md`.
+
+Limitações conhecidas:
+
+- a UI processa consultas, indexação e avaliação em série para evitar disputa
+  pelo Ollama e pelo ChromaDB;
+- ações longas não têm cancelamento transacional pela página;
+- links `obsidian://` dependem do protocolo estar registrado no Windows;
+- a interface não edita notas, não persiste conversas e não substitui a CLI;
+- `--verify` e avaliações múltiplas podem ser lentos em CPU.
 
 ## Como funciona a recuperação híbrida
 
@@ -286,10 +338,17 @@ se os chunks corretos estiverem sendo rejeitados.
 Modelos locais podem levar minutos em CPU. `--verify` faz duas gerações e é
 naturalmente mais lento.
 
+### A interface não inicia
+
+Confirme que a virtualenv está ativa, reinstale `requirements.txt` e verifique
+`ui_host`/`ui_port`. Se a porta já estiver ocupada, escolha outra porta local no
+`config.yaml`. Uma configuração ausente ou inválida abre uma tela local de erro
+com as ações desabilitadas.
+
 ## Roadmap
 
 - Indexação incremental por arquivo alterado.
 - Comparação histórica de métricas de avaliação.
-- Interface local opcional.
+- Streaming progressivo de respostas na interface local.
 - Escrita no vault somente em uma versão futura, separada e com confirmação
   explícita; o projeto atual continuará read-only por padrão.

@@ -17,6 +17,11 @@ wikilink_expansion: true
 max_wikilink_expansions: 3
 max_subqueries: 8
 
+# A interface recusa hosts públicos; use apenas loopback local.
+ui_host: "127.0.0.1"
+ui_port: 7860
+obsidian_vault_name: "NOME_DO_SEU_VAULT"
+
 default_profile: "lore"
 
 global_ignored_dirs:

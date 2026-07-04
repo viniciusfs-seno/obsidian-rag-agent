@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 
@@ -12,6 +13,7 @@ from src.evaluation import (
     evaluate_result,
     load_questions,
     render_eval_report,
+    run_evaluation,
 )
 from src.retrieval import RetrievalResult, RetrievedChunk
 
@@ -131,6 +133,38 @@ questions:
         self.assertIn("PASS: 1", report)
         self.assertIn("Chunks aceitos: 2", report)
         self.assertIn("Menor distância", report)
+
+    def test_reusable_runner_returns_summary_and_report_path(self) -> None:
+        content = """
+version: 1
+questions:
+  - id: aurora
+    question: Quem é Aurora?
+    expected_behavior: answer
+    expected_terms: [Aurora]
+"""
+        config = make_config()
+        session = SimpleNamespace(
+            config=config,
+            engine=SimpleNamespace(profile_name="lore"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            questions = root / "private.yaml"
+            output = root / "report.md"
+            questions.write_text(content, encoding="utf-8")
+            summary = run_evaluation(
+                profile="lore",
+                questions_path=questions,
+                output_path=output,
+                session=session,
+                query=lambda question, verify: make_result(),
+            )
+
+            self.assertEqual((summary.pass_count, summary.warn_count, summary.fail_count), (1, 0, 0))
+            self.assertEqual(summary.exit_code, 0)
+            self.assertEqual(summary.report_path, output.resolve())
+            self.assertTrue(output.is_file())
 
 
 if __name__ == "__main__":

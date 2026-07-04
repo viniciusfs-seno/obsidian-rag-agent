@@ -2,3 +2,4 @@ ollama
 chromadb
 pyyaml
 rich
+gradio>=6.19,<7

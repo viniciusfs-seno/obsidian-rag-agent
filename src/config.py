@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 from pathlib import Path
@@ -47,6 +47,9 @@ class AppConfig:
     wikilink_expansion: bool = True
     max_wikilink_expansions: int = 3
     max_subqueries: int = 8
+    ui_host: str = "127.0.0.1"
+    ui_port: int = 7860
+    obsidian_vault_name: str | None = None
 
     def get_profile(self, name: str | None = None) -> IndexProfile:
         selected = name or self.default_profile
@@ -137,6 +140,61 @@ def _boolean(data: dict[str, Any], key: str, default: bool) -> bool:
     return value
 
 
+def _optional_text(data: dict[str, Any], key: str) -> str | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"A opção '{key}' deve ser um texto não vazio ou null.")
+    return value.strip()
+
+
+def validate_retrieval_settings(
+    *, top_k: int, max_distance: float, min_relevant_chunks: int
+) -> None:
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0:
+        raise ConfigError("A opção 'top_k' deve ser um inteiro maior que zero.")
+    if (
+        isinstance(max_distance, bool)
+        or not isinstance(max_distance, (int, float))
+        or not math.isfinite(float(max_distance))
+        or float(max_distance) < 0
+    ):
+        raise ConfigError(
+            "A opção 'max_distance' deve ser um número finito maior ou igual a zero."
+        )
+    if (
+        isinstance(min_relevant_chunks, bool)
+        or not isinstance(min_relevant_chunks, int)
+        or min_relevant_chunks < 1
+        or min_relevant_chunks > top_k
+    ):
+        raise ConfigError(
+            "A opção 'min_relevant_chunks' deve estar entre 1 e 'top_k'."
+        )
+
+
+def with_retrieval_overrides(
+    config: AppConfig,
+    *,
+    top_k: int | None = None,
+    max_distance: float | None = None,
+    min_relevant_chunks: int | None = None,
+) -> AppConfig:
+    """Retorna uma cópia validada sem persistir ajustes no YAML."""
+    values = {
+        "top_k": config.top_k if top_k is None else top_k,
+        "max_distance": config.max_distance if max_distance is None else max_distance,
+        "min_relevant_chunks": (
+            config.min_relevant_chunks
+            if min_relevant_chunks is None
+            else min_relevant_chunks
+        ),
+    }
+    validate_retrieval_settings(**values)
+    return replace(config, **values)
+
+
 def _text_list(value: Any, label: str) -> tuple[str, ...]:
     if not isinstance(value, list) or any(
         not isinstance(item, str) or not item.strip() for item in value
@@ -203,14 +261,11 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         raise ConfigError(
             "A opção 'chunk_overlap' deve ser maior ou igual a zero e menor que 'chunk_size'."
         )
-    if top_k <= 0:
-        raise ConfigError("A opção 'top_k' deve ser maior que zero.")
-    if max_distance < 0:
-        raise ConfigError("A opção 'max_distance' deve ser maior ou igual a zero.")
-    if min_relevant_chunks < 1 or min_relevant_chunks > top_k:
-        raise ConfigError(
-            "A opção 'min_relevant_chunks' deve estar entre 1 e 'top_k'."
-        )
+    validate_retrieval_settings(
+        top_k=top_k,
+        max_distance=max_distance,
+        min_relevant_chunks=min_relevant_chunks,
+    )
     if parent_window < 0 or parent_window > 3:
         raise ConfigError("A opção 'parent_window' deve estar entre 0 e 3.")
     if max_wikilink_expansions < 0:
@@ -219,6 +274,22 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         )
     if max_subqueries < 1 or max_subqueries > 16:
         raise ConfigError("A opção 'max_subqueries' deve estar entre 1 e 16.")
+
+    ui_host = loaded.get("ui_host", "127.0.0.1")
+    if not isinstance(ui_host, str) or ui_host.strip() not in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }:
+        raise ConfigError(
+            "A opção 'ui_host' deve ser 127.0.0.1, localhost ou ::1; "
+            "hosts públicos não são permitidos."
+        )
+    ui_host = ui_host.strip()
+    ui_port = _integer(loaded, "ui_port", 7860)
+    if ui_port < 1 or ui_port > 65535:
+        raise ConfigError("A opção 'ui_port' deve estar entre 1 e 65535.")
+    obsidian_vault_name = _optional_text(loaded, "obsidian_vault_name")
 
     profiles = _load_profiles(loaded)
     default_profile = _required_text(loaded, "default_profile")
@@ -252,6 +323,9 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         wikilink_expansion=wikilink_expansion,
         max_wikilink_expansions=max_wikilink_expansions,
         max_subqueries=max_subqueries,
+        ui_host=ui_host,
+        ui_port=ui_port,
+        obsidian_vault_name=obsidian_vault_name,
     )
 
 

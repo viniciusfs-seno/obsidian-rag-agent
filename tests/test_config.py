@@ -62,6 +62,9 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(config.wikilink_expansion)
             self.assertEqual(config.max_wikilink_expansions, 3)
             self.assertEqual(config.max_subqueries, 8)
+            self.assertEqual(config.ui_host, "127.0.0.1")
+            self.assertEqual(config.ui_port, 7860)
+            self.assertIsNone(config.obsidian_vault_name)
             self.assertEqual(config.collection_for_profile("support"), "test_collection_support")
 
     def test_invalid_chunk_overlap_is_rejected(self) -> None:
@@ -115,6 +118,18 @@ class ConfigTests(unittest.TestCase):
     def test_missing_vault_has_actionable_message(self) -> None:
         with self.assertRaisesRegex(ConfigError, "No WSL"):
             validate_vault(Path("/definitely/missing/vault"))
+
+    def test_public_ui_host_and_invalid_port_are_rejected(self) -> None:
+        cases = (
+            ('ui_host: "0.0.0.0"\n', "ui_host"),
+            ("ui_port: 70000\n", "ui_port"),
+        )
+        for addition, expected in cases:
+            with self.subTest(addition=addition), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "config.yaml"
+                path.write_text(VALID_CONFIG + addition, encoding="utf-8")
+                with self.assertRaisesRegex(ConfigError, expected):
+                    load_config(path)
 
 
 if __name__ == "__main__":
